@@ -1,0 +1,15 @@
+node_modules/
+.sdk/
+dist/
+*.log
+.DS_Store
+
+# Local Python engine environment (created by setup, not part of the plugin ZIP)
+.venv/
+__pycache__/
+*.pyc
+
+# PaddleOCR-VL local weights/runtime (large, not part of plugin archive)
+/vendor/
+/models/
+/logs/
