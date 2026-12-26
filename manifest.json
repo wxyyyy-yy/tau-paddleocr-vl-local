@@ -1,20 +1,20 @@
 {
-  "id": "cgc.tau-rapidocr-local",
-  "name": "RapidOCR 本机识别",
-  "description": "在本机 GPU 上用百度的 PP-OCRv6 模型识别 PDF 页面，文字不离开这台电脑。",
+  "id": "cgc.tau-paddleocr-vl-local",
+  "name": "PaddleOCR-VL-1.8 本机解析",
+  "description": "用官方 PaddleOCR-VL-1.8 的 BF16 GGUF 权重在本机 Vulkan 核显上识别 PDF 页面，带版面顺序与行内公式文本。",
   "categories": [
     "ai"
   ],
   "keywords": [
     "OCR",
-    "RapidOCR",
+    "PaddleOCR-VL-1.8",
+    "PP-DocLayoutV4",
     "本机",
-    "GPU",
-    "DirectML",
+    "Vulkan",
     "核显",
-    "PP-OCRv6"
+    "GGUF"
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "targets": {
     "desktop": {
       "minAppVersion": "0.78.1"

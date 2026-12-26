@@ -10,7 +10,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const image = (...bytes) => ({ data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...(bytes.length ? bytes : [1])]), mimeType: "image/png", width: 1100, height: 520 });
 const config = { serviceUrl: DEFAULT_SERVICE_URL };
 const json = (value, init = {}) => new Response(typeof value === "string" ? value : JSON.stringify(value), { status: 200, headers: { "content-type": "application/json" }, ...init });
-const ok = blocks => json({ ok: true, service: "tau-rapidocr-local", version: "1.0.0", blocks });
+const ok = blocks => json({ ok: true, service: "tau-paddleocr-vl-local", version: "1.0.0", blocks });
 const capture = promise => promise.then(value => ({ ok: true, value }), error => ({ ok: false, error }));
 
 test("service URL accepts only explicit numeric IPv4 loopback addresses", () => {
@@ -50,6 +50,7 @@ test("pages are sent serially in order as raw PNG and responses map to indexed T
     assert.equal(init.method, "POST");
     assert.equal(init.headers["Content-Type"], "image/png");
     assert.equal(init.headers.Accept, "application/json");
+    assert.equal(init.headers["Content-Length"], String(images[index].data.byteLength));
     assert.ok(init.signal instanceof AbortSignal); assert.equal(init.signal.aborted, false);
     assert.ok(init.body instanceof ArrayBuffer);
     assert.deepEqual(new Uint8Array(init.body), images[index].data);
@@ -77,7 +78,7 @@ test("blank results and blank blocks become an empty page; confidence and polygo
 
 test("unsuccessful, malformed or schema-invalid service responses fail closed with readable errors", async t => {
   const cases = [
-    ["HTTP 500 JSON error", () => json({ ok: false, error: { code: "ocr_failed", message: "本机 RapidOCR 识别失败，请查看服务窗口的日志。" } }, { status: 500 }), [/HTTP 500/, /识别失败/]],
+    ["HTTP 500 JSON error", () => json({ ok: false, error: { code: "ocr_failed", message: "本机 PaddleOCR-VL 识别失败，请查看服务窗口的日志。" } }, { status: 500 }), [/HTTP 500/, /识别失败/]],
     ["HTTP 415 JSON error", () => json({ ok: false, error: { message: "请以 image/png 原始请求体发送单页 PNG。" } }, { status: 415 }), [/HTTP 415/, /image\/png/]],
     ["HTTP 500 HTML body is not echoed", () => new Response("<html>secret localhost trace</html>", { status: 500 }), [/HTTP 500/]],
     ["HTTP 200 but ok false", () => json({ ok: false, error: { message: "engine unavailable" } }), [/识别失败：engine unavailable/]],
@@ -104,7 +105,7 @@ test("connection refusal, invalid images and invalid configuration fail without 
   const cause = new TypeError("fetch failed"); cause.cause = { code: "ECONNREFUSED" };
   const refused = await capture(recognizeLocalImages([image(1)], config, { signal: never, fetchImpl: async () => { calls += 1; throw cause; } }));
   assert.equal(refused.ok, false); assert.ok(refused.error instanceof LocalOcrError); assert.equal(calls, 1);
-  for (const pattern of [/无法连接本机 RapidOCR 服务/, /ECONNREFUSED/, /start-local-ocr\.cmd/]) assert.match(refused.error.message, pattern);
+  for (const pattern of [/无法连接本机 PaddleOCR-VL 服务/, /ECONNREFUSED/, /start-local-ocr\.cmd/]) assert.match(refused.error.message, pattern);
   for (const badImage of [{ ...image(), mimeType: "image/jpeg" }, { ...image(), data: new Uint8Array() }, { ...image(), data: new Uint8Array(MAX_IMAGE_BYTES + 1) }]) {
     let imageCalls = 0;
     const error = await capture(recognizeLocalImages([badImage], config, { signal: never, fetchImpl: async () => { imageCalls += 1; return ok([]); } }));
@@ -132,7 +133,7 @@ test("a hung page times out, aborts its request signal and does not start later 
   const outcome = await capture(recognizeLocalImages([image(1), image(2)], config, { signal: never, budgetMs: 200, fetchImpl: (_url, init) => { calls += 1; requestSignal = init.signal; return new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })); } }));
   const elapsed = Date.now() - started;
   assert.equal(outcome.ok, false); assert.ok(outcome.error instanceof LocalOcrTimeoutError); assert.equal(outcome.error.name, "LocalOcrTimeoutError");
-  assert.match(outcome.error.message, /本机 RapidOCR 识别超时/); assert.match(outcome.error.message, /第 1\/2 页/); assert.equal(calls, 1); assert.equal(requestSignal.aborted, true);
+  assert.match(outcome.error.message, /本机 PaddleOCR-VL 识别超时/); assert.match(outcome.error.message, /第 1\/2 页/); assert.equal(calls, 1); assert.equal(requestSignal.aborted, true);
   assert.ok(elapsed >= 50 && elapsed < 1000, `timeout elapsed ${elapsed}ms`);
 });
 

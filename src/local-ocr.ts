@@ -1,6 +1,6 @@
 import type { OCRBlock, OCRImage, OCRResult } from "@tau/plugins";
 
-/** 本机 RapidOCR 服务的默认回环地址。 */
+/** 本机 PaddleOCR-VL 服务的默认回环地址。 */
 export const DEFAULT_SERVICE_URL = "http://127.0.0.1:8765";
 export const SERVICE_URL_STORAGE_KEY = "serviceUrl";
 /** 与宿主约 120 秒的单次识别预算保留 5 秒余量。 */
@@ -69,7 +69,7 @@ export function buildOcrEndpoint(serviceUrl: unknown): string {
   return `${normalizeServiceUrl(serviceUrl)}/ocr`;
 }
 
-/** Raw PNG → RapidOCR 本机服务；逐页串行，共享约 115 秒预算。 */
+/** Raw PNG → PaddleOCR-VL 本机服务；逐页串行，共享约 115 秒预算。 */
 export async function recognizeLocalImages(
   images: readonly OCRImage[],
   config: LocalOcrConfig,
@@ -127,7 +127,8 @@ async function requestPage(
   try {
     const response = await fetchImpl(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "image/png", Accept: "application/json" },
+      // Tau 的 context.fetch 通过 IPC 转发请求，显式长度可避免主机以 chunked 发送后被本机服务拒绝。
+      headers: { "Content-Type": "image/png", Accept: "application/json", "Content-Length": String(copy.byteLength) },
       body: copy.buffer,
       signal: requestSignal,
     });
@@ -142,7 +143,7 @@ async function requestPage(
       throw pageTimeoutError(pageNumber, total, pageBudgetMs);
     }
     throw new LocalOcrError(
-      `无法连接本机 RapidOCR 服务（第 ${pageNumber}/${total} 页）：${clip(networkReason(error), 180)}。` +
+      `无法连接本机 PaddleOCR-VL 服务（第 ${pageNumber}/${total} 页）：${clip(networkReason(error), 180)}。` +
       "请确认已在本项目运行 start-local-ocr.cmd，并保持服务窗口开启、地址和端口一致。"
     );
   } finally {
@@ -161,21 +162,21 @@ function parseResponse(http: HttpResult, pageNumber: number, total: number): OCR
   if (!http.ok) {
     const detail = errorMessage(body);
     const status = `HTTP ${http.status}${http.statusText ? ` ${http.statusText}` : ""}`;
-    throw new LocalOcrError(`本机 RapidOCR 服务返回错误（${status}）${detail ? `：${clip(detail, 240)}` : "。"}`);
+    throw new LocalOcrError(`本机 PaddleOCR-VL 服务返回错误（${status}）${detail ? `：${clip(detail, 240)}` : "。"}`);
   }
-  if (!body) throw new LocalOcrError(`本机 RapidOCR 服务（第 ${pageNumber}/${total} 页）返回了无法解析的响应。`);
+  if (!body) throw new LocalOcrError(`本机 PaddleOCR-VL 服务（第 ${pageNumber}/${total} 页）返回了无法解析的响应。`);
   if (body.ok !== true) {
     const detail = errorMessage(body);
-    throw new LocalOcrError(`本机 RapidOCR 识别失败：${detail ? clip(detail, 240) : "服务返回了未知错误。"}`);
+    throw new LocalOcrError(`本机 PaddleOCR-VL 识别失败：${detail ? clip(detail, 240) : "服务返回了未知错误。"}`);
   }
   if (!Array.isArray(body.blocks)) {
-    throw new LocalOcrError(`本机 RapidOCR 服务返回格式异常：缺少 blocks（第 ${pageNumber}/${total} 页）。`);
+    throw new LocalOcrError(`本机 PaddleOCR-VL 服务返回格式异常：缺少 blocks（第 ${pageNumber}/${total} 页）。`);
   }
   const blocks: OCRBlock[] = [];
   for (const raw of body.blocks) {
     const record = asRecord(raw);
     if (!record || typeof record.text !== "string") {
-      throw new LocalOcrError(`本机 RapidOCR 服务返回格式异常：识别块无效（第 ${pageNumber}/${total} 页）。`);
+      throw new LocalOcrError(`本机 PaddleOCR-VL 服务返回格式异常：识别块无效（第 ${pageNumber}/${total} 页）。`);
     }
     if (!record.text.trim()) continue;
     const block: OCRBlock = { text: record.text };
@@ -253,14 +254,14 @@ function formatSeconds(ms: number): string {
 
 function pageTimeoutError(pageNumber: number, total: number, pageBudgetMs: number): LocalOcrTimeoutError {
   return new LocalOcrTimeoutError(
-    `本机 RapidOCR 识别超时：第 ${pageNumber}/${total} 页在本页约 ${formatSeconds(pageBudgetMs)} 秒的预算内未返回。` +
+    `本机 PaddleOCR-VL 识别超时：第 ${pageNumber}/${total} 页在本页约 ${formatSeconds(pageBudgetMs)} 秒的预算内未返回。` +
     "可在 Tau 的「运行性能」选择更节能档位，让每批少发几页，或稍后重试。"
   );
 }
 
 function totalTimeoutError(budgetMs: number, pageNumber: number, total: number): LocalOcrTimeoutError {
   return new LocalOcrTimeoutError(
-    `本机 RapidOCR 识别超时：本批页面未能在约 ${formatSeconds(budgetMs)} 秒的总预算内完成（停在第 ${pageNumber}/${total} 页）。` +
+    `本机 PaddleOCR-VL 识别超时：本批页面未能在约 ${formatSeconds(budgetMs)} 秒的总预算内完成（停在第 ${pageNumber}/${total} 页）。` +
     "请在 Tau 的「运行性能」中选择更节能的档位后重试。"
   );
 }

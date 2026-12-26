@@ -1,5 +1,5 @@
-/* 类名统一使用 tau-rapidocr- 前缀，避免影响宿主与其他插件。 */
-.tau-rapidocr-settings-field { display: flex; flex-direction: column; gap: 6px; width: min(100%, 380px); max-width: 100%; }
-.tau-rapidocr-settings-note { margin: 8px 4px 0; font-size: 12px; line-height: 1.65; opacity: 0.86; }
-.tau-rapidocr-settings-error { color: var(--tau-danger, #b42318); }
-.tau-rapidocr-settings-privacy { margin: 12px 4px 0; font-size: 12px; line-height: 1.7; opacity: 0.82; }
+/* 类名统一使用 tau-paddleocr-vl- 前缀，避免影响宿主与其他插件。 */
+.tau-paddleocr-vl-settings-field { display: flex; flex-direction: column; gap: 6px; width: min(100%, 380px); max-width: 100%; }
+.tau-paddleocr-vl-settings-note { margin: 8px 4px 0; font-size: 12px; line-height: 1.65; opacity: 0.86; }
+.tau-paddleocr-vl-settings-error { color: var(--tau-danger, #b42318); }
+.tau-paddleocr-vl-settings-privacy { margin: 12px 4px 0; font-size: 12px; line-height: 1.7; opacity: 0.82; }

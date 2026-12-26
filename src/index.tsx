@@ -26,7 +26,7 @@ function errorText(error: unknown): string {
 }
 
 /** OCR 的 create() 不收配置；每次任务从插件设置读取仅回环的服务地址。 */
-function createRapidOcrInstance(context: PluginContext): OCRInstance {
+function createPaddleVlInstance(context: PluginContext): OCRInstance {
   return {
     async recognize(images: readonly OCRImage[], options: { signal: AbortSignal }): Promise<OCRResult[]> {
       const { signal } = options;
@@ -34,7 +34,7 @@ function createRapidOcrInstance(context: PluginContext): OCRInstance {
       const storedUrl = await context.storage.get(SERVICE_URL_STORAGE_KEY);
       signal.throwIfAborted();
       if (storedUrl !== undefined && typeof storedUrl !== "string") {
-        throw new LocalOcrError("已保存的本机服务地址格式无效，请在「本机 RapidOCR 服务」设置中重新保存。");
+        throw new LocalOcrError("已保存的本机服务地址格式无效，请在「本机 PaddleOCR-VL 服务」设置中重新保存。");
       }
       const serviceUrl = typeof storedUrl === "string" && storedUrl.trim() ? storedUrl : DEFAULT_SERVICE_URL;
       return recognizeLocalImages(images, { serviceUrl }, { signal, fetchImpl: (input, init) => context.fetch(input, init) });
@@ -70,7 +70,7 @@ function SettingsForm({ context, saved, onSaved }: { context: PluginContext; sav
   return (
     <>
       <SettingRow
-        id="tau-rapidocr-url-row"
+        id="tau-paddleocr-vl-url-row"
         title="本机服务地址"
         description={
           <>
@@ -79,32 +79,32 @@ function SettingsForm({ context, saved, onSaved }: { context: PluginContext; sav
           </>
         }
       >
-        <div className="tau-rapidocr-settings-field">
+        <div className="tau-paddleocr-vl-settings-field">
           <Input
-            id="tau-rapidocr-service-url"
+            id="tau-paddleocr-vl-service-url"
             type="url"
             value={draft}
             placeholder={DEFAULT_SERVICE_URL}
             spellCheck={false}
             autoComplete="off"
             aria-invalid={problem !== undefined}
-            aria-describedby={problem ? "tau-rapidocr-url-error" : undefined}
+            aria-describedby={problem ? "tau-paddleocr-vl-url-error" : undefined}
             onChange={event => setDraft(event.target.value)}
           />
           {problem && (
-            <p id="tau-rapidocr-url-error" className="tau-rapidocr-settings-note tau-rapidocr-settings-error" role="alert">
+            <p id="tau-paddleocr-vl-url-error" className="tau-paddleocr-vl-settings-note tau-paddleocr-vl-settings-error" role="alert">
               {problem}
             </p>
           )}
         </div>
       </SettingRow>
-      <p className="tau-rapidocr-settings-note">
-        <strong>首次使用：</strong>先在本项目根目录运行 <code>start-local-ocr.cmd</code>，等窗口显示「引擎就绪」，再在 Tau 中选择「RapidOCR · 本机 GPU」。
+      <p className="tau-paddleocr-vl-settings-note">
+        <strong>首次使用：</strong>先在本项目根目录运行 <code>start-local-ocr.cmd</code>，等窗口显示「引擎就绪」，再在 Tau 中选择「PaddleOCR-VL-1.8 · 本机核显」。
         服务只监听 127.0.0.1，按 Ctrl+C 即可停止。
       </p>
-      <p className="tau-rapidocr-settings-privacy">
-        <strong>本机处理与能力边界：</strong>RapidOCR 加载百度的 PP-OCRv6 small 模型，通过 ONNX Runtime DirectML 在本机 AMD 核显上推理。插件仅把页面 PNG 发到你填写的回环地址，不访问互联网；服务只在内存中处理页面，不保存图像或结果。
-        它输出按行文字与置信度，不提供 OXR 的版面重建、LaTeX 公式或 Markdown 表格；复杂公式通常只会变成普通 Unicode 文字。
+      <p className="tau-paddleocr-vl-settings-privacy">
+        <strong>本机处理与能力边界：</strong>正式版 PaddleOCR 3.8.0 加载官方 PaddleOCR-VL-1.8-0.9B BF16 GGUF，由 llama.cpp 的 Vulkan 后端在本机 AMD 核显上完成识别；PP-DocLayoutV4 版式分析在 CPU 上运行。插件仅把页面 PNG 发到你填写的回环地址；服务只在内存中处理页面，不保存图像或结果，推理时不访问互联网。
+        服务保留阅读顺序、行内公式等文本块，也可生成 Markdown；Tau 的 OCR 通道只接收纯文本块，不保留富 Markdown 排版。默认不识别图表和印章，真实教材精度取决于页面质量。
       </p>
     </>
   );
@@ -132,8 +132,8 @@ function Settings({ context }: PluginSettingsProps) {
       cancelled = true;
     };
   }, [context]);
-  if (loadError) return <p className="tau-rapidocr-settings-note tau-rapidocr-settings-error" role="alert">无法读取本机 OCR 设置：{loadError}</p>;
-  if (saved === null) return <p className="tau-rapidocr-settings-note" role="status">正在读取本机 OCR 设置…</p>;
+  if (loadError) return <p className="tau-paddleocr-vl-settings-note tau-paddleocr-vl-settings-error" role="alert">无法读取本机 OCR 设置：{loadError}</p>;
+  if (saved === null) return <p className="tau-paddleocr-vl-settings-note" role="status">正在读取本机 OCR 设置…</p>;
   return <SettingsForm context={context} saved={saved} onSaved={setSaved} />;
 }
 
@@ -142,16 +142,16 @@ export default definePlugin({
   create: () => ({
     activate(context) {
       context.settings.register({
-        id: "rapidocr-local",
-        title: "本机 RapidOCR 服务",
-        description: "配置只在本机回环地址运行的 RapidOCR 服务。",
+        id: "paddleocr-vl-local",
+        title: "本机 PaddleOCR-VL 服务",
+        description: "配置只在本机回环地址运行的 PaddleOCR-VL-1.8 核显服务。",
         component: Settings,
       });
       context.ocr.register({
         id: context.pluginId,
-        name: "RapidOCR · 本机 GPU",
+        name: "PaddleOCR-VL-1.8 · 本机核显",
         processing: "local",
-        create: () => createRapidOcrInstance(context),
+        create: () => createPaddleVlInstance(context),
       });
     },
   }),
