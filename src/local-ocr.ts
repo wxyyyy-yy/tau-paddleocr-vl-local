@@ -211,9 +211,8 @@ async function requestPage(
     }
     const origin = new URL(endpoint).origin;
     throw new LocalOcrError(
-      `无法连接本机 PaddleOCR-VL 服务（${origin}，第 ${pageNumber}/${total} 页）：本机服务未启动、已退出或端口不一致（${clip(networkReason(error), 180)}）。` +
-      "请先按 README 运行 start-local-ocr.cmd（仅安装或启用插件不会启动服务），保持窗口开启并等待显示「引擎就绪」；" +
-      "如使用了其它端口，请在插件设置中填写同一地址后重试。"
+      `无法连接本机 PaddleOCR-VL 引擎（${origin}，第 ${pageNumber}/${total} 页）：引擎未就绪、已退出或通信中断（${clip(networkReason(error), 180)}）。` +
+      "本次识别未完成，请稍后在 Tau 中重试；引擎由插件按需启动和回收。如持续失败，请查看插件设置里的引擎状态。"
     );
   } finally {
     clearTimeout(timer);

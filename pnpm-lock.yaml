@@ -24,6 +24,9 @@ importers:
         specifier: 19.2.0
         version: 19.2.0(react@19.2.0)
     devDependencies:
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
       '@types/react':
         specifier: 19.2.0
         version: 19.2.0

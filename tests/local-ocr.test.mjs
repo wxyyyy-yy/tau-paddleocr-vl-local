@@ -105,7 +105,7 @@ test("connection refusal, invalid images and invalid configuration fail without 
   const cause = new TypeError("fetch failed"); cause.cause = { code: "ECONNREFUSED" };
   const refused = await capture(recognizeLocalImages([image(1)], config, { signal: never, fetchImpl: async () => { calls += 1; throw cause; } }));
   assert.equal(refused.ok, false); assert.ok(refused.error instanceof LocalOcrError); assert.equal(calls, 1);
-  for (const pattern of [/无法连接本机 PaddleOCR-VL 服务/, /http:\/\/127\.0\.0\.1:8765/, /本机服务未启动、已退出或端口不一致/, /ECONNREFUSED/, /仅安装或启用插件不会启动服务/, /start-local-ocr\.cmd/]) assert.match(refused.error.message, pattern);
+  for (const pattern of [/无法连接本机 PaddleOCR-VL 引擎/, /http:\/\/127\.0\.0\.1:8765/, /引擎未就绪、已退出或通信中断/, /ECONNREFUSED/, /引擎由插件按需启动和回收/, /本次识别未完成/]) assert.match(refused.error.message, pattern);
   for (const badImage of [{ ...image(), mimeType: "image/jpeg" }, { ...image(), data: new Uint8Array() }, { ...image(), data: new Uint8Array(MAX_IMAGE_BYTES + 1) }]) {
     let imageCalls = 0;
     const error = await capture(recognizeLocalImages([badImage], config, { signal: never, fetchImpl: async () => { imageCalls += 1; return ok([]); } }));

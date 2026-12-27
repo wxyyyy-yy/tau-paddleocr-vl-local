@@ -1,195 +1,112 @@
 /* eslint-disable react-refresh/only-export-components -- 插件入口默认导出插件定义。 */
 import { useEffect, useState } from "react";
-import {
-  definePlugin,
-  useSettingsDraft,
-  type OCRImage,
-  type OCRInstance,
-  type OCRResult,
-  type PluginContext,
-  type PluginSettingsProps,
-} from "@tau/plugins";
-import { Input, SettingRow } from "@tau/ui";
+import { definePlugin, type PluginContext, type PluginSettingsProps } from "@tau/plugins";
 import "./styles.css";
-import {
-  DEFAULT_SERVICE_URL,
-  LocalOcrError,
-  SERVICE_URL_STORAGE_KEY,
-  normalizeServiceUrl,
-  probeLocalService,
-  recognizeLocalImages,
-  type LocalServiceStatus,
-} from "./local-ocr";
+import { parseEngineStatus, type EngineStatus } from "./engine-contract";
+import { createManagedOcrInstance } from "./managed-ocr";
 
 declare const __PLUGIN_META__: { id: string; name: string; version: string };
 
 function errorText(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : "发生未知错误";
+  return error instanceof Error && error.message ? error.message.slice(0, 2000) : "发生未知错误";
 }
 
-/** OCR 的 create() 不收配置；每次任务从插件设置读取仅回环的服务地址。 */
-function createPaddleVlInstance(context: PluginContext): OCRInstance {
-  return {
-    async recognize(images: readonly OCRImage[], options: { signal: AbortSignal }): Promise<OCRResult[]> {
-      const { signal } = options;
-      signal.throwIfAborted();
-      const storedUrl = await context.storage.get(SERVICE_URL_STORAGE_KEY);
-      signal.throwIfAborted();
-      if (storedUrl !== undefined && typeof storedUrl !== "string") {
-        throw new LocalOcrError("已保存的本机服务地址格式无效，请在「本机 PaddleOCR-VL 服务」设置中重新保存。");
-      }
-      const serviceUrl = typeof storedUrl === "string" && storedUrl.trim() ? storedUrl : DEFAULT_SERVICE_URL;
-      return recognizeLocalImages(images, { serviceUrl }, { signal, fetchImpl: (input, init) => context.fetch(input, init) });
-    },
-  };
-}
-
-function SettingsForm({ context, saved, onSaved }: { context: PluginContext; saved: string; onSaved: (next: string) => void }) {
-  const [draft, setDraft] = useState(saved);
-  const trimmed = draft.trim();
-  let problem: string | undefined;
-  try {
-    normalizeServiceUrl(trimmed);
-  } catch (error) {
-    problem = errorText(error);
-  }
-  const dirty = trimmed !== saved;
-
-  const [health, setHealth] = useState<LocalServiceStatus | null>(null);
-  const [healthRound, setHealthRound] = useState(0);
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    setHealth(null);
-    probeLocalService(saved, {
-      signal: AbortSignal.any([context.signal, controller.signal]),
-      fetchImpl: (input, init) => context.fetch(input, init),
-    }).then(
-      status => {
-        if (!cancelled && !context.signal.aborted) setHealth(status);
-      },
-      error => {
-        if (!cancelled && !context.signal.aborted) {
-          setHealth({ ready: false, problem: `无法读取本机服务状态：${errorText(error)}` });
-        }
-      }
-    );
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [context, saved, healthRound]);
-
-  useSettingsDraft({
-    dirty,
-    errors: problem ? 1 : 0,
-    changes: dirty ? [{ label: "本机服务地址", from: saved, to: trimmed }] : [],
-    save: async () => {
-      const normalized = normalizeServiceUrl(trimmed);
-      await context.storage.set(SERVICE_URL_STORAGE_KEY, normalized);
-      setDraft(normalized);
-      onSaved(normalized);
-      return "已保存。之后发起的本机识别会使用这个回环地址。";
-    },
-    reset: () => setDraft(saved),
-  });
-
-  return (
-    <>
-      <div
-        className={`tau-paddleocr-vl-health ${health === null ? "tau-paddleocr-vl-health-checking" : health.ready ? "tau-paddleocr-vl-health-ready" : "tau-paddleocr-vl-health-down"}`}
-        role={health !== null && !health.ready ? "alert" : "status"}
-        aria-live="polite"
-      >
-        {health === null ? (
-          <p className="tau-paddleocr-vl-health-title">正在检测本机服务…</p>
-        ) : health.ready ? (
-          <p className="tau-paddleocr-vl-health-title">
-            <strong>本机服务已连接</strong>
-            {health.version ? ` · 服务 v${health.version}` : ""}{health.gpu ? ` · ${health.gpu}` : ""}
-          </p>
-        ) : (
-          <>
-            <p className="tau-paddleocr-vl-health-title"><strong>本机服务未就绪</strong></p>
-            <p className="tau-paddleocr-vl-health-detail">{health.problem}</p>
-            <p className="tau-paddleocr-vl-health-detail">仅安装或启用插件不会启动本机服务。请先在配套的本机项目根目录运行 <code>start-local-ocr.cmd</code>，等待窗口显示「引擎就绪」，再点「重新检测」。</p>
-          </>
-        )}
-        <button
-          type="button"
-          className="tau-paddleocr-vl-settings-button"
-          disabled={health === null}
-          onClick={() => setHealthRound(round => round + 1)}
-        >
-          {health === null ? "检测中…" : "重新检测"}
-        </button>
-      </div>
-      <SettingRow
-        id="tau-paddleocr-vl-url-row"
-        title="本机服务地址"
-        description={
-          <>
-            只接受 <code>http://127.0.0.1:端口</code>，默认 <code>{DEFAULT_SERVICE_URL}</code>。
-            端口须与启动本机服务时一致；不接受 localhost、局域网或公网地址，以保证页面不离开本机。
-          </>
-        }
-      >
-        <div className="tau-paddleocr-vl-settings-field">
-          <Input
-            id="tau-paddleocr-vl-service-url"
-            type="url"
-            value={draft}
-            placeholder={DEFAULT_SERVICE_URL}
-            spellCheck={false}
-            autoComplete="off"
-            aria-invalid={problem !== undefined}
-            aria-describedby={problem ? "tau-paddleocr-vl-url-error" : undefined}
-            onChange={event => setDraft(event.target.value)}
-          />
-          {problem && (
-            <p id="tau-paddleocr-vl-url-error" className="tau-paddleocr-vl-settings-note tau-paddleocr-vl-settings-error" role="alert">
-              {problem}
-            </p>
-          )}
-        </div>
-      </SettingRow>
-      <p className="tau-paddleocr-vl-settings-note">
-        <strong>首次使用：</strong>仅安装或启用插件不会启动本机服务。请先在配套的本机项目根目录运行 <code>start-local-ocr.cmd</code>，等窗口显示「引擎就绪」，再在 Tau 中选择「PaddleOCR-VL-1.8 · 本机核显」。
-        服务只监听 127.0.0.1，按 Ctrl+C 即可停止；保存新地址后会自动重新检测连接。
-      </p>
-      <p className="tau-paddleocr-vl-settings-privacy">
-        <strong>本机处理与能力边界：</strong>正式版 PaddleOCR 3.8.0 加载官方 PaddleOCR-VL-1.8-0.9B BF16 GGUF，由 llama.cpp 的 Vulkan 后端在本机 AMD 核显上完成识别；PP-DocLayoutV4 版式分析在 CPU 上运行。插件仅把页面 PNG 发到你填写的回环地址；服务只在内存中处理页面，不保存图像或结果，推理时不访问互联网。
-        服务保留阅读顺序、行内公式等文本块，也可生成 Markdown；Tau 的 OCR 通道只接收纯文本块，不保留富 Markdown 排版。默认不识别图表和印章，真实教材精度取决于页面质量。
-      </p>
-    </>
-  );
+/** OCR 实例只按需向 Tau 后台申请引擎租约；不读取外部服务地址，也不自行启动进程。 */
+function createPaddleVlInstance(context: PluginContext) {
+  return createManagedOcrInstance({ call: (method, input, options) => context.backend.call(method, input, options) }, (input, init) => context.fetch(input, init));
 }
 
 function Settings({ context }: PluginSettingsProps) {
-  const [saved, setSaved] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [status, setStatus] = useState<EngineStatus | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function refresh(options?: { signal?: AbortSignal }): Promise<void> {
+    try {
+      const next = parseEngineStatus(await context.backend.call("engine.status", null, options));
+      setStatus(next);
+      setProblem(null);
+    } catch (error) {
+      if (options?.signal?.aborted || context.signal.aborted) return;
+      setProblem(errorText(error));
+    }
+  }
+
   useEffect(() => {
-    let cancelled = false;
-    void context.storage.get(SERVICE_URL_STORAGE_KEY).then(
-      value => {
-        if (cancelled || context.signal.aborted) return;
-        if (value !== undefined && typeof value !== "string") {
-          setLoadError("已保存的本机服务地址格式无效，请重新填写并保存。");
-          return;
-        }
-        setSaved(typeof value === "string" && value.trim() ? value : DEFAULT_SERVICE_URL);
-      },
-      error => {
-        if (!cancelled && !context.signal.aborted) setLoadError(errorText(error));
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
+    const controller = new AbortController();
+    void refresh({ signal: controller.signal });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- context 由 Tau 提供，仅在设置页重新挂载时读取状态。
   }, [context]);
-  if (loadError) return <p className="tau-paddleocr-vl-settings-note tau-paddleocr-vl-settings-error" role="alert">无法读取本机 OCR 设置：{loadError}</p>;
-  if (saved === null) return <p className="tau-paddleocr-vl-settings-note" role="status">正在读取本机 OCR 设置…</p>;
-  return <SettingsForm context={context} saved={saved} onSaved={setSaved} />;
+
+  async function run(action: "engine.start" | "engine.stop"): Promise<void> {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setStatus(parseEngineStatus(await context.backend.call(action, null)));
+    } catch (error) {
+      setProblem(errorText(error));
+      try {
+        setStatus(parseEngineStatus(await context.backend.call("engine.status", null)));
+      } catch {
+        /* 后台未授权或尚未启动时保留上方错误。 */
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const phase = status?.phase;
+  const ready = phase === "ready";
+  const starting = phase === "starting" || status === null && problem === null;
+  const failed = problem !== null || phase === "failed";
+  const tone = ready ? "tau-paddleocr-vl-health-ready" : failed ? "tau-paddleocr-vl-health-down" : "tau-paddleocr-vl-health-checking";
+  return (
+    <>
+      <section className={`tau-paddleocr-vl-health tau-paddleocr-vl-engine ${tone}`} aria-live="polite">
+        <div className="tau-paddleocr-vl-engine-head">
+          <div className="tau-paddleocr-vl-engine-summary">
+            {starting ? (
+              <p className="tau-paddleocr-vl-health-title"><strong>正在启动本机引擎…</strong></p>
+            ) : ready ? (
+              <p className="tau-paddleocr-vl-health-title"><strong>本机引擎已就绪</strong>{status?.version ? ` · 服务 v${status.version}` : ""}{status?.gpu ? ` · ${status.gpu}` : ""}</p>
+            ) : failed ? (
+              <p className="tau-paddleocr-vl-health-title"><strong>本机引擎未就绪</strong></p>
+            ) : (
+              <p className="tau-paddleocr-vl-health-title"><strong>本机引擎按需启动</strong></p>
+            )}
+            <p className="tau-paddleocr-vl-health-detail">
+              {starting && "首次加载约需 30–40 秒。Tau 正在准备识别引擎，不需要运行任何命令。"}
+              {ready && (status?.managed ? "已由 Tau 托管。识别时自动复用，任务结束并空闲约 15 秒后自动释放显存。" : "检测到已手动启动的兼容服务，本次识别将直接使用它；Tau 不会结束手动启动的服务。")}
+              {!starting && !ready && !failed && "发起识别时由 Tau 自动启动、等待就绪并托管；无需手动运行 start-local-ocr.cmd。"}
+              {phase === "failed" && status?.message && !problem ? status.message : ""}
+              {problem ? problem : ""}
+            </p>
+            {failed && (
+              <p className="tau-paddleocr-vl-health-detail">
+                本次识别未完成。可点「启动引擎」重试；若提示尚未找到运行时，请按 README 完成一次引擎安装，之后都由 Tau 自动管理。
+              </p>
+            )}
+          </div>
+          <div className="tau-paddleocr-vl-engine-actions">
+            {ready && status?.managed && (
+              <button type="button" className="tau-paddleocr-vl-settings-button" disabled={busy} onClick={() => void run("engine.stop")}>停止引擎</button>
+            )}
+            {!starting && !ready && (
+              <button type="button" className="tau-paddleocr-vl-settings-button tau-paddleocr-vl-settings-button-primary" disabled={busy} onClick={() => void run("engine.start")}>启动引擎</button>
+            )}
+            <button type="button" className="tau-paddleocr-vl-settings-button" disabled={busy || starting} onClick={() => void refresh()}>重新检测</button>
+          </div>
+        </div>
+      </section>
+      <p className="tau-paddleocr-vl-settings-note">
+        <strong>识别方式：</strong>在 Tau 的 OCR 设置中选择「PaddleOCR-VL-1.8 · 本机核显」。引擎在本机 AMD 核显的 Vulkan 上识别页面文字、阅读顺序和行内公式，版式分析在本机 CPU 上运行；页面只在本机处理。
+      </p>
+      <p className="tau-paddleocr-vl-settings-privacy">
+        <strong>本机处理与能力边界：</strong>正式版 PaddleOCR 3.8.0 加载官方 PaddleOCR-VL-1.8-0.9B BF16 GGUF，由 llama.cpp Vulkan 后端推理。默认不识别图表和印章，真实教材精度取决于页面质量；当前 Tau OCR 通道返回纯文本块，不保留富 Markdown 排版。
+      </p>
+    </>
+  );
 }
 
 export default definePlugin({
@@ -199,7 +116,7 @@ export default definePlugin({
       context.settings.register({
         id: "paddleocr-vl-local",
         title: "本机 PaddleOCR-VL 服务",
-        description: "配置只在本机回环地址运行的 PaddleOCR-VL-1.8 核显服务。",
+        description: "查看由 Tau 按需托管的本机推理引擎状态，或手动启动、停止引擎。",
         component: Settings,
       });
       context.ocr.register({

@@ -161,6 +161,7 @@ def main() -> int:
     except Exception as error:
         print("安装未完成：" + str(error), file=sys.stderr)
         return 1
+    subprocess.run([str(venv_python()), str(ROOT / "local-service" / "register_runtime.py")], cwd=str(ROOT), check=True)
     print("\n安装步骤完成，执行只读自检：", flush=True)
     return subprocess.call([str(venv_python()), str(ROOT / "local-service" / "doctor.py")])
 

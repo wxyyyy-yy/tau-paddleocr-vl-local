@@ -82,3 +82,27 @@ PaddleOCR GitHub 最新 release 为 v3.8.0（2026-12-03），PaddleOCR-VL-1.8 �
 - 交付候选：`dist/cgc.tau-paddleocr-vl-local-0.1.2.zip`，**15,035 字节**，SHA-256 `f27e80365fb1588e85fccc5066ad4f7cb0b6a8f5683cb4c9bd31466d7af8dd7a`；6 个成员均为 LF，仅 README、CHANGELOG、LICENSE、main.js、main.css、manifest.json。main.js SHA-256 `241d68426b7ba6076df1cc75b8aa0a48c9ab300d8cd870cd99f43220554d79d7`，main.css `a187b80308d734c1a6c26615c08d5392263bfd0eb6145da44942dd6d34d38eff`；manifest.version=0.1.2、integrity 与归档字节一致且含连接自检绑定代码。
 - 真实服务探测（直接运行源码的 `probeLocalService`）：8765 就绪返回 `{ready:true,version:"0.1.2",gpu:"Vulkan0 · AMD Radeon 780M Graphics"}`；关闭的 8766 在约 4 ms 返回 `{ready:false}`，提示「服务未启动、已退出，或端口与设置不一致（ECONNREFUSED）」。这两条是本机回环实测，不是对真实教材识别精度的验证。
 - **尚未执行**：未在官方 Tau 0.79.1 界面安装并点按本次新构建的 0.1.2 ZIP，也未验证真实教材整本处理的质量/耗时；需由0.1.2审查/安装后单独验收。保留此边界，不以单测或健康检查冒充界面验收。
+
+## 0.2.0：由 Tau 托管引擎的官方式体验
+
+### 目标与边界
+
+- 用户在理解官方内置 OCR（宿主拥有并启动随包 `tau-ocr.exe`）与第三方插件能力差异后，明确选择「一次安装引擎，之后全自动」。本版不把约 3 GB 运行时塞进 ZIP，也不承诺新电脑免安装；改造目标是装好引擎后，Tau 内不再需要任何启动命令或服务窗口。
+- 0.2.0 的公开后台采用官方 `defineBackend`、`ctx.rpc.register`、`ctx.process.run`：manifest 声明 `activation:on-demand`、`lifetime:persistent`、`scope:application`，只在识别或用户手动启动时激活，不随 Tau 启动常开。`systemAccess` 如实列出 `filesystem/network/process`，并在 README 解释授权用途；不申请数据业务权限。
+
+### 实现摘要
+
+- `src/engine-manager.ts`：本机引擎状态机 stopped → starting → ready → failed；每个 Tau OCR 任务向后台申请租约，批内复用同一实例/端口，多任务不重复拉起。最后租约释放后保留 15 秒热窗，随后自动结束整个受管进程；租约还有 15 分钟上限，防止 Tau 崩溃/RPC 回执丢失导致永驻。
+- 自动发现已有兼容服务（仅 127.0.0.1:8765）并直接沿用，不结束手动启动的服务；否则选择空闲回环端口，避免与其它程序冲突。启动最多等待约 90 秒并轮询只读 `/health`；超时、非零退出或运行中断会保存并展示退出码/最后一段错误，下一次 acquire 自动重新拉起。
+- `src/backend.ts`：注册 `engine.status/start/acquire/release/stop` 五个带输入输出校验的 RPC。后端通过 `ctx.process.run("ocr-engine", …, {timeoutMs:0})` 运行由宿主 Job 托管的外部程序；插件停用、Tau 退出、启动取消或超时时取消该受管任务。
+- 启动路径经实际测试后改用固定编码 PowerShell 启动器（`Start-Process -Wait -PassThru`）：后台只把校验过的 Python 路径、server 路径和整数端口经环境变量传给 manifest 声明的工具，不拼接用户输入、不经过可注入的 shell 字符串。最初 cmd 引号方案在真实 Node 启动测试中失败，已废弃；PowerShell `&` 对 venv 的 GUI/launcher 子系统的异步返回问题也在实测中暴露并修正。
+- `src/managed-ocr.ts` + `src/index.tsx`：每个 OCR 实例按任务租约；取消/完成后的 dispose 归还租约，失败释放不回显成新错误。设置页不再要求用户输入服务地址，只提供按需/启动中/已就绪/未就绪状态、启动/停止/重检；显示服务版本、Vulkan 显卡与自动回收说明。
+- `local-service/register_runtime.py` + `register-local-runtime.cmd`：一次性登记项目根到一个不含机器路径的 per-user JSON（`%LOCALAPPDATA%\TauPaddleOCRVL\runtime.json`，schema=1）。`bootstrap.py` 的一次性安装末尾会自动登记。后台只接受完整 `.venv\Scripts\python.exe` + `local-service\server.py` 的根，并可显式用环境变量 `TAU_PADDLEOCR_VL_RUNTIME` 覆盖；不把本机绝对路径写入源码或插件包。README/CHANGELOG 改用“一次准备、装完由 Tau 托管”的用户语言。
+
+### 验证记录（2026-12-27）
+
+- `pnpm test`：退出 0，**38/38 通过**。新增 `tests/engine-manager.test.mjs` 7 项覆盖：登记解析与缺件、并发 acquire 单实例/多租约、空闲回收与重启、崩溃原因与恢复、启动超时/无运行时、沿用外部兼容服务不误杀、租约过期与 stop/dispose 取消。新增 `tests/managed-ocr.test.mjs` 4 项覆盖：任务内单租约与释放、预取消/等待中取消不泄租约不发送图片、后台授权拒绝与 dispose 容错、非法地址/租约失败关闭。原有 OCR URL、序列传输、畸形响应、超时与取消回归保留。
+- `pnpm build`：`tsc --noEmit` 和格式 4 打包通过。最终候选 `dist/cgc.tau-paddleocr-vl-local-0.2.0.zip`：**21,458 字节**，SHA-256 `29b1547187651758025d19039773208cda93ec3d15c16fb5940e54a6b7686788`；成员 7 个（含 backend.js，全部 LF）：backend.js `3b6b31c25aaa027529f9ec5dc2c96091f48b6f9aaa6218cf9f8e58630aac4d30`，main.js `21f4f440b1f755d68640ed4bb601ac20c4ed62feb317bcdcb9bcc6b64be00db1`，main.css `fed40ae27ff24130b6a37aeeb0866ad06669fc6110adbc17b20c74c666b1a027`，manifest.json `9dbdc2e086ef9dc30a8d71f0a4a2584f524b0c80ec490fa4764e105bed5ecb35`，README.md `d1604ef2d536c3e4ca190406e3b88d97493b6b69a432cb2616e52d4f85607ffa`，CHANGELOG.md `2305b20e87224930f5688fdd3dc783c4068229f3455e18a6855cc5e78feab498`，LICENSE `c97f45e26ece942726c445f0c07bac5be59477615d3fc1a4f3afbf7c34d8005`。
+- **真实引擎生命周期实测**（`oxr-research/managed-engine-live-test.mjs`，直接驱动交付的 EngineManager，以 manifest 的托管工具命令启动真实 `.venv` + server.py + llama-server，不经过人工开窗口）：首次 acquire 用时 **36,512 ms** 自动就绪于随机回环端口 63636，version 0.2.0、Vulkan0 AMD Radeon 780M、`/health ready:true`、`gpu_layers:19/19`；release 后短时保持 ready，空闲回收后状态 stopped；第二次 acquire 自动选择新端口 57439 再就绪；dispose 后 stopped，未留任何该项目的 python/llama 进程。之前废弃 cmd/& 启动器实验的孤儿进程已按 PID 树清理，最终 Start-Process 启动器生命周期正常。
+- **官方 Tau 宿主加载验证**：将最终 ZIP 解到隔离的 `tau-dev-profile`，以该 profile 启动官方 Tau 源开发版；日志确认 `[plugin-package] Verified package { id: cgc.tau-paddleocr-vl-local }`，主进程加载 plugin-backend 模块并显示新版本 UI 资源，验证后已关闭隔离 Electron/Vite，仅保留备份；未动正在使用的官方用户配置或0.1.1安装。
+- **未完成的验证边界**：没有在官方 Tau 界面实际点击「启动引擎」并完成首次后台授权弹窗/真实多页教材整本识别；所以不能声称0.2.0已通过官方审核或已上架。后台真实启动回收与官方宿主接受包分别验证，UI 的授权流、旋转状态与真实 OCR 端到端需上架前/审核后实测。
