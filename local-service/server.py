@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVICE_NAME = "tau-paddleocr-vl-local"
-SERVICE_VERSION = "0.1.1"
+SERVICE_VERSION = "0.1.2"
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MODEL_ALIAS = "PaddleOCR-VL-1.8-0.9B"
@@ -350,7 +350,7 @@ class LocalOcrServer(HTTPServer):
 
 class LocalOcrHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "TauPaddleOCRVL/0.1.1"
+    server_version = "TauPaddleOCRVL/" + SERVICE_VERSION
     sys_version = ""
     server: LocalOcrServer
 

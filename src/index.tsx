@@ -16,7 +16,9 @@ import {
   LocalOcrError,
   SERVICE_URL_STORAGE_KEY,
   normalizeServiceUrl,
+  probeLocalService,
   recognizeLocalImages,
+  type LocalServiceStatus,
 } from "./local-ocr";
 
 declare const __PLUGIN_META__: { id: string; name: string; version: string };
@@ -53,6 +55,31 @@ function SettingsForm({ context, saved, onSaved }: { context: PluginContext; sav
   }
   const dirty = trimmed !== saved;
 
+  const [health, setHealth] = useState<LocalServiceStatus | null>(null);
+  const [healthRound, setHealthRound] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    setHealth(null);
+    probeLocalService(saved, {
+      signal: AbortSignal.any([context.signal, controller.signal]),
+      fetchImpl: (input, init) => context.fetch(input, init),
+    }).then(
+      status => {
+        if (!cancelled && !context.signal.aborted) setHealth(status);
+      },
+      error => {
+        if (!cancelled && !context.signal.aborted) {
+          setHealth({ ready: false, problem: `无法读取本机服务状态：${errorText(error)}` });
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [context, saved, healthRound]);
+
   useSettingsDraft({
     dirty,
     errors: problem ? 1 : 0,
@@ -69,6 +96,34 @@ function SettingsForm({ context, saved, onSaved }: { context: PluginContext; sav
 
   return (
     <>
+      <div
+        className={`tau-paddleocr-vl-health ${health === null ? "tau-paddleocr-vl-health-checking" : health.ready ? "tau-paddleocr-vl-health-ready" : "tau-paddleocr-vl-health-down"}`}
+        role={health !== null && !health.ready ? "alert" : "status"}
+        aria-live="polite"
+      >
+        {health === null ? (
+          <p className="tau-paddleocr-vl-health-title">正在检测本机服务…</p>
+        ) : health.ready ? (
+          <p className="tau-paddleocr-vl-health-title">
+            <strong>本机服务已连接</strong>
+            {health.version ? ` · 服务 v${health.version}` : ""}{health.gpu ? ` · ${health.gpu}` : ""}
+          </p>
+        ) : (
+          <>
+            <p className="tau-paddleocr-vl-health-title"><strong>本机服务未就绪</strong></p>
+            <p className="tau-paddleocr-vl-health-detail">{health.problem}</p>
+            <p className="tau-paddleocr-vl-health-detail">仅安装或启用插件不会启动本机服务。请先在配套的本机项目根目录运行 <code>start-local-ocr.cmd</code>，等待窗口显示「引擎就绪」，再点「重新检测」。</p>
+          </>
+        )}
+        <button
+          type="button"
+          className="tau-paddleocr-vl-settings-button"
+          disabled={health === null}
+          onClick={() => setHealthRound(round => round + 1)}
+        >
+          {health === null ? "检测中…" : "重新检测"}
+        </button>
+      </div>
       <SettingRow
         id="tau-paddleocr-vl-url-row"
         title="本机服务地址"
@@ -99,8 +154,8 @@ function SettingsForm({ context, saved, onSaved }: { context: PluginContext; sav
         </div>
       </SettingRow>
       <p className="tau-paddleocr-vl-settings-note">
-        <strong>首次使用：</strong>先在本项目根目录运行 <code>start-local-ocr.cmd</code>，等窗口显示「引擎就绪」，再在 Tau 中选择「PaddleOCR-VL-1.8 · 本机核显」。
-        服务只监听 127.0.0.1，按 Ctrl+C 即可停止。
+        <strong>首次使用：</strong>仅安装或启用插件不会启动本机服务。请先在配套的本机项目根目录运行 <code>start-local-ocr.cmd</code>，等窗口显示「引擎就绪」，再在 Tau 中选择「PaddleOCR-VL-1.8 · 本机核显」。
+        服务只监听 127.0.0.1，按 Ctrl+C 即可停止；保存新地址后会自动重新检测连接。
       </p>
       <p className="tau-paddleocr-vl-settings-privacy">
         <strong>本机处理与能力边界：</strong>正式版 PaddleOCR 3.8.0 加载官方 PaddleOCR-VL-1.8-0.9B BF16 GGUF，由 llama.cpp 的 Vulkan 后端在本机 AMD 核显上完成识别；PP-DocLayoutV4 版式分析在 CPU 上运行。插件仅把页面 PNG 发到你填写的回环地址；服务只在内存中处理页面，不保存图像或结果，推理时不访问互联网。

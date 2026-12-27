@@ -69,6 +69,73 @@ export function buildOcrEndpoint(serviceUrl: unknown): string {
   return `${normalizeServiceUrl(serviceUrl)}/ocr`;
 }
 
+export interface LocalServiceStatus {
+  ready: boolean;
+  version?: string;
+  engine?: string;
+  gpu?: string;
+  /** 未就绪时面向上一步操作的用户提示；绝不包含页面或识别文本。 */
+  problem?: string;
+}
+
+/** 只读探测 GET /health：仅报告服务是否可用，不发送图片、不自动启动进程。 */
+export async function probeLocalService(
+  serviceUrl: unknown,
+  options: { signal: AbortSignal; fetchImpl: FetchLike; timeoutMs?: number }
+): Promise<LocalServiceStatus> {
+  const origin = normalizeServiceUrl(serviceUrl);
+  const { signal, fetchImpl } = options;
+  const timeoutMs = options.timeoutMs ?? 4500;
+  throwIfAborted(signal);
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => {
+    timeoutController.abort(new DOMException("Local OCR health check timed out", "TimeoutError"));
+  }, Math.max(1, Math.ceil(timeoutMs)));
+  try {
+    const response = await fetchImpl(`${origin}/health`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.any([signal, timeoutController.signal]),
+    });
+    const text = await response.text();
+    if (signal.aborted) throw abortReason(signal);
+    if (timeoutController.signal.aborted) {
+      return { ready: false, problem: `本机 OCR 服务连接检测超时（${origin}）。请确认服务窗口没有卡在启动或识别中，然后重试。` };
+    }
+    if (!response.ok) {
+      const status = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+      return { ready: false, problem: `本机 OCR 服务健康检查失败（${status}）。请查看服务窗口的日志，确认启动的是 PaddleOCR-VL 本机服务。` };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+    const body = asRecord(parsed);
+    if (!body || body.ok !== true || body.ready !== true) {
+      return { ready: false, problem: `${origin} 有响应，但不是已就绪的 PaddleOCR-VL 本机服务。请核对设置里的端口，或关闭占用该端口的其它程序。` };
+    }
+    return {
+      ready: true,
+      version: typeof body.version === "string" ? body.version : undefined,
+      engine: typeof body.engine === "string" ? body.engine : undefined,
+      gpu: typeof body.gpu === "string" ? body.gpu : undefined,
+    };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    if (timeoutController.signal.aborted || isAbortError(error) || isTimeoutError(error)) {
+      return { ready: false, problem: `本机 OCR 服务连接检测超时（${origin}）。请确认服务窗口没有卡在启动或识别中，然后重试。` };
+    }
+    return {
+      ready: false,
+      problem: `无法连接本机 OCR 服务（${origin}）：服务未启动、已退出，或端口与设置不一致（${clip(networkReason(error), 180)}）。`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Raw PNG → PaddleOCR-VL 本机服务；逐页串行，共享约 115 秒预算。 */
 export async function recognizeLocalImages(
   images: readonly OCRImage[],
@@ -142,9 +209,11 @@ async function requestPage(
     if (timeoutController.signal.aborted || isAbortError(error) || isTimeoutError(error)) {
       throw pageTimeoutError(pageNumber, total, pageBudgetMs);
     }
+    const origin = new URL(endpoint).origin;
     throw new LocalOcrError(
-      `无法连接本机 PaddleOCR-VL 服务（第 ${pageNumber}/${total} 页）：${clip(networkReason(error), 180)}。` +
-      "请确认已在本项目运行 start-local-ocr.cmd，并保持服务窗口开启、地址和端口一致。"
+      `无法连接本机 PaddleOCR-VL 服务（${origin}，第 ${pageNumber}/${total} 页）：本机服务未启动、已退出或端口不一致（${clip(networkReason(error), 180)}）。` +
+      "请先按 README 运行 start-local-ocr.cmd（仅安装或启用插件不会启动服务），保持窗口开启并等待显示「引擎就绪」；" +
+      "如使用了其它端口，请在插件设置中填写同一地址后重试。"
     );
   } finally {
     clearTimeout(timer);

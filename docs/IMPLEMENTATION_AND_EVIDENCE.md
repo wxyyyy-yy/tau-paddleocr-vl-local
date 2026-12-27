@@ -57,3 +57,28 @@ PaddleOCR GitHub 最新 release 为 v3.8.0（2026-12-03），PaddleOCR-VL-1.8 �
 - **官方渠道状态（2026-12-26T09:12Z 记录）**：用户明确授权上传后，在官方 `https://plugins.taunote.app/submissions/new` 通过原生文件选择器上传最终 0.1.1 ZIP；门户使用用户已有的 GitHub 登录会话（GitHub 实际账号 `wxyyyy-yy`），创建了**草稿** `060a9019-b18b-4e11-a46b-7adea72e5cb0`（`/submissions/060a9019-b18b-4e11-a46b-7adea72e5cb0`）。页面识别名 `PaddleOCR-VL-1.8 本机解析`、`v0.1.1`、插件 ID、分类/关键词、README 和更新说明，状态「草稿」、包校验「静态校验通过」。后续源码公开与门户审核状态以仓库提交及门户回执为准；不得把草稿或待审写成已上架。
 - **源码仓库（2026-12-26 记录）**：用户另行明确授权创建公开 GitHub 仓库并推送后，源码已推送到 <https://github.com/wxyyyy-yy/tau-paddleocr-vl-local> 的 `master`。初始发布提交为 `09aad694a60d441fe13d28551d8a3aa7bc09595f`，GitHub API 复核仓库为 `public`、远端该提交与本地一致；不含模型权重、虚拟环境、运行时二进制或 `dist/`（均由 `.gitignore` 排除）。本次首版走门户手工上传 ZIP；未推送版本 tag，以免在首次绑定完成前触发发布工作流或重复提交。
 - **其它尚未验证 / 上架缺口**：只验证一张英文/中文+行内公式的自建清晰合成页，不代表真实教材、表格、手写、歪斜、少数民族文字或准确率；没有与 CPU 或其它 OCR 的速度对照。空环境首次联网 bootstrap 未重跑；Tau 官方构建仅源码开发版验收，未跑完整上游发版检查/审核。不得把本文件或开发态截图冒充插件中心已上架。
+
+## 0.1.2：官方 Tau 实机连接故障排查与连接自检
+
+### 实际故障证据（2026-12-27）
+
+- 用户反馈在官方 Tau 实际使用中 OCR 报错并附截图。官方稳定版进程为 `D:\Tau\Tau.exe` 0.79.1，用户数据目录 `C:\Users\cgc\AppData\Roaming\desktop`；`C:\Users\cgc\.editor\plugins\cgc.tau-paddleocr-vl-local\manifest.json` 为已安装的 **0.1.1**，main.js 哈希 `388995…064de` 与审核提交一致，插件已启用。
+- `C:\Users\cgc\.editor\logs\session-2026-12-27_15-08-54-f723.log`：15:08:55 `[plugin-package] Verified package` 校验了本插件；15:09:54.283 开始首次导入资料，15:09:55.428 在 `converting` 阶段记录 `fetch failed`。首次失败距开始约 1.1 秒；其后重试在约 0.7–0.9 秒内失败并重试耗尽。错误原文为「PDF 第 10、15、17、18 页：无法连接本机 PaddleOCR-VL 服务（第 1/4 页）：fetch failed…」，即只有需要 OCR 的 4 页走了本机提供方，未进入模型识别阶段。
+- 排查时 Windows 监听端口仅见 Tau 的 `127.0.0.1:24678`，没有 `8765`；完整进程查询无 `python.exe`/`llama-server.exe` 服务进程。项目 `logs/llama-server.log`、`logs/llama-startup-verified.log` 与旧启动日志均无本次实验时段的新写入，doctor 明确报告「本机服务目前未运行（http://127.0.0.1:8765）」。
+- `check-local-runtime.cmd`（经项目 `.venv\Scripts\python.exe local-service\doctor.py`）退出 0：Windows x64、依赖、llama.cpp Vulkan 运行时、Radeon 780M、两个 GGUF 大小与官方 SHA-256、PP-DocLayoutV4 缓存全部 OK。随后以同一 `.venv` 启动服务，约 40 秒后真实 `GET /health` 返回 `ready:true`、`gpu_layers:19/19`；升级自报版本到 0.1.2 后重启，12:00:43Z 再次真实返回 `version:0.1.2, ready:true`。
+- **定位结论：** 故障发生在建立连接之前；实验当时本机 8765 没有服务监听，运行时本身完整且能正常就绪。因此不是模型在识别中途崩溃，也不是插件把页面发到公网。没有直接证据判断服务是何时、因何停止，不推断用户操作。此前 0.1.1 的界面错误把 `fetch failed`、启动指南和「本项目」混在一起，且设置页不能先确认服务是否就绪，导致用户很难区分是服务未运行还是插件故障。
+
+### 0.1.2 修复范围
+
+- `src/local-ocr.ts` 新增 `probeLocalService`：仅以 `GET http://127.0.0.1:端口/health` 和一个短超时做只读连接自检；校验 `ok:true, ready:true` 后读取版本、引擎与显卡；对拒绝连接、超时、HTTP 错误、非本机服务响应给出不同提示；不发送 PNG、不启动程序、不回显未经校验内容。
+- 设置页「本机 PaddleOCR-VL 服务」顶部显示检测中/已连接（含服务版本与显卡）/未就绪；提供「重新检测」；保存新地址后自动检测；停用或卸载时中止探测并忽略迟到响应。仍只接受 `127.0.0.1` HTTP 回环地址。
+- 识别连接失败的新提示写明实际地址，并解释「本机服务未启动、已退出或端口不一致」，明确「仅安装或启用插件不会启动服务」，指向 `start-local-ocr.cmd` 和端口一致性。仍不自动重试失败请求、不静默换端口、不静默回退其它提供方。
+- README 重写为面向首次使用者的说明：开头显著提醒插件不含引擎、不会自动启动；启动步骤前置为必需；解释关闭服务窗口/重启后需重新启动；更新常见问题、限制和0.1.2本地包名，不再声称「尚未上架」。CHANGELOG 只写用户可见变化。`manifest.json`、`package.json`、`local-service/server.py` 自报版本同步为 **0.1.2**。
+- 新增 `.gitattributes` 并统一文本检出为 LF：解决上一版 Actions 重建 ZIP 时 `LICENSE` 从 Windows CRLF 变 LF、被门户判为同版本不同内容的构建差异。运行时仍只监听回环；未引入后台进程权限或自动启动代码。
+
+### 验证与交付边界
+
+- `pnpm test`：退出 0，**27/27 通过**（含原有 OCR 传输、超时、回滚等回归及新增健康探测：真实元数据映射、拒连、HTTP 错误、HTML/错误服务、not-ready、超时、调用方取消）。`pnpm build`：`tsc --noEmit` 与格式 4 打包通过。
+- 交付候选：`dist/cgc.tau-paddleocr-vl-local-0.1.2.zip`，**15,035 字节**，SHA-256 `f27e80365fb1588e85fccc5066ad4f7cb0b6a8f5683cb4c9bd31466d7af8dd7a`；6 个成员均为 LF，仅 README、CHANGELOG、LICENSE、main.js、main.css、manifest.json。main.js SHA-256 `241d68426b7ba6076df1cc75b8aa0a48c9ab300d8cd870cd99f43220554d79d7`，main.css `a187b80308d734c1a6c26615c08d5392263bfd0eb6145da44942dd6d34d38eff`；manifest.version=0.1.2、integrity 与归档字节一致且含连接自检绑定代码。
+- 真实服务探测（直接运行源码的 `probeLocalService`）：8765 就绪返回 `{ready:true,version:"0.1.2",gpu:"Vulkan0 · AMD Radeon 780M Graphics"}`；关闭的 8766 在约 4 ms 返回 `{ready:false}`，提示「服务未启动、已退出，或端口与设置不一致（ECONNREFUSED）」。这两条是本机回环实测，不是对真实教材识别精度的验证。
+- **尚未执行**：未在官方 Tau 0.79.1 界面安装并点按本次新构建的 0.1.2 ZIP，也未验证真实教材整本处理的质量/耗时；需由0.1.2审查/安装后单独验收。保留此边界，不以单测或健康检查冒充界面验收。

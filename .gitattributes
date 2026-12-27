@@ -1,0 +1,4 @@
+# 文本统一以 LF 存入仓库和检出，避免 Windows / Linux 构建的插件归档内容不同。
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf

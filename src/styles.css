@@ -3,3 +3,15 @@
 .tau-paddleocr-vl-settings-note { margin: 8px 4px 0; font-size: 12px; line-height: 1.65; opacity: 0.86; }
 .tau-paddleocr-vl-settings-error { color: var(--tau-danger, #b42318); }
 .tau-paddleocr-vl-settings-privacy { margin: 12px 4px 0; font-size: 12px; line-height: 1.7; opacity: 0.82; }
+
+.tau-paddleocr-vl-health { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--tau-border, rgba(127, 127, 127, 0.28)); border-radius: 8px; font-size: 12px; line-height: 1.6; }
+.tau-paddleocr-vl-health-title { margin: 0; flex: 1 1 220px; }
+.tau-paddleocr-vl-health-detail { margin: 0; flex-basis: 100%; opacity: 0.9; overflow-wrap: anywhere; }
+.tau-paddleocr-vl-health-ready { border-color: var(--tau-success, #2da44e); }
+.tau-paddleocr-vl-health-ready .tau-paddleocr-vl-health-title { color: var(--tau-success, #1a7f37); }
+.tau-paddleocr-vl-health-down { border-color: var(--tau-danger, #b42318); }
+.tau-paddleocr-vl-health-down .tau-paddleocr-vl-health-title { color: var(--tau-danger, #b42318); }
+.tau-paddleocr-vl-settings-button { padding: 4px 12px; border: 1px solid var(--tau-border, rgba(127, 127, 127, 0.38)); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.tau-paddleocr-vl-settings-button:hover:not(:disabled) { background: var(--tau-hover, rgba(127, 127, 127, 0.12)); }
+.tau-paddleocr-vl-settings-button:focus-visible { outline: 2px solid var(--tau-focus, #2563eb); outline-offset: 2px; }
+.tau-paddleocr-vl-settings-button:disabled { opacity: 0.55; cursor: default; }
