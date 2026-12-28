@@ -13,3 +13,8 @@ __pycache__/
 /vendor/
 /models/
 /logs/
+
+# Native supervisor build outputs (source lives under native/TauOcrWorker)
+native/**/bin/
+native/**/obj/
+native/**/publish/

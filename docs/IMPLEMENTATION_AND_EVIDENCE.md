@@ -93,7 +93,7 @@ PaddleOCR GitHub 最新 release 为 v3.8.0（2026-12-03），PaddleOCR-VL-1.8 �
 ### 实现摘要
 
 - `src/engine-manager.ts`：本机引擎状态机 stopped → starting → ready → failed；每个 Tau OCR 任务向后台申请租约，批内复用同一实例/端口，多任务不重复拉起。最后租约释放后保留 15 秒热窗，随后自动结束整个受管进程；租约还有 15 分钟上限，防止 Tau 崩溃/RPC 回执丢失导致永驻。
-- 自动发现已有兼容服务（仅 127.0.0.1:8765）并直接沿用，不结束手动启动的服务；否则选择空闲回环端口，避免与其它程序冲突。启动最多等待约 90 秒并轮询只读 `/health`；超时、非零退出或运行中断会保存并展示退出码/最后一段错误，下一次 acquire 自动重新拉起。
+- 自动发现已有兼容服务（仅 127.0.0.1:8765）并直接沿用，不结束手动启动的服务；否则选择空闲回环端口，避免与其它程序冲突。默认启动预算为 180 秒，期间轮询认证只读 `/health`；超时、非零退出或运行中断会保存并展示退出码/最后一段错误并回收该次启动，下一次 acquire 自动重新拉起。测试或嵌入方可显式传入更短的 `startTimeoutMs`；延长默认值是为了覆盖独立复制运行时的冷读和首次模型加载波动。
 - `src/backend.ts`：注册 `engine.status/start/acquire/release/stop` 五个带输入输出校验的 RPC。后端通过 `ctx.process.run("ocr-engine", …, {timeoutMs:0})` 运行由宿主 Job 托管的外部程序；插件停用、Tau 退出、启动取消或超时时取消该受管任务。
 - 启动路径经实际测试后改用固定编码 PowerShell 启动器（`Start-Process -Wait -PassThru`）：后台只把校验过的 Python 路径、server 路径和整数端口经环境变量传给 manifest 声明的工具，不拼接用户输入、不经过可注入的 shell 字符串。最初 cmd 引号方案在真实 Node 启动测试中失败，已废弃；PowerShell `&` 对 venv 的 GUI/launcher 子系统的异步返回问题也在实测中暴露并修正。
 - `src/managed-ocr.ts` + `src/index.tsx`：每个 OCR 实例按任务租约；取消/完成后的 dispose 归还租约，失败释放不回显成新错误。设置页不再要求用户输入服务地址，只提供按需/启动中/已就绪/未就绪状态、启动/停止/重检；显示服务版本、Vulkan 显卡与自动回收说明。

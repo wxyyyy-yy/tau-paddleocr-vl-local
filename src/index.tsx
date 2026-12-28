@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { definePlugin, type PluginContext, type PluginSettingsProps } from "@tau/plugins";
 import "./styles.css";
 import { parseEngineStatus, type EngineStatus } from "./engine-contract";
+import { ENGINE_MANUAL_PREWARM_COPY, ENGINE_READY_MANAGED_COPY, ENGINE_STARTING_COPY } from "./engine-copy";
 import { createManagedOcrInstance } from "./managed-ocr";
 
 declare const __PLUGIN_META__: { id: string; name: string; version: string };
@@ -13,7 +14,7 @@ function errorText(error: unknown): string {
 
 /** OCR 实例只按需向 Tau 后台申请引擎租约；不读取外部服务地址，也不自行启动进程。 */
 function createPaddleVlInstance(context: PluginContext) {
-  return createManagedOcrInstance({ call: (method, input, options) => context.backend.call(method, input, options) }, (input, init) => context.fetch(input, init));
+  return createManagedOcrInstance({ call: (method, input, options) => context.backend.call(method, input, options), getState: () => context.backend.getState() }, (input, init) => context.fetch(input, init));
 }
 
 function Settings({ context }: PluginSettingsProps) {
@@ -38,6 +39,19 @@ function Settings({ context }: PluginSettingsProps) {
     return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- context 由 Tau 提供，仅在设置页重新挂载时读取状态。
   }, [context]);
+
+  useEffect(() => {
+    if (status?.phase !== "starting" && !(status?.phase === "ready" && status.managed)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await refresh({ signal: controller.signal });
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 400);
+    };
+    timer = setTimeout(() => void poll(), 400);
+    return () => { controller.abort(); clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在后台处于启动或托管就绪阶段时轮询，状态变化后自动停止。
+  }, [context, status?.phase, status?.managed]);
 
   async function run(action: "engine.start" | "engine.stop"): Promise<void> {
     setBusy(true);
@@ -73,12 +87,12 @@ function Settings({ context }: PluginSettingsProps) {
             ) : failed ? (
               <p className="tau-paddleocr-vl-health-title"><strong>本机引擎未就绪</strong></p>
             ) : (
-              <p className="tau-paddleocr-vl-health-title"><strong>本机引擎按需启动</strong></p>
+              <p className="tau-paddleocr-vl-health-title"><strong>本机引擎自动预热</strong></p>
             )}
             <p className="tau-paddleocr-vl-health-detail">
-              {starting && "首次加载约需 30–40 秒。Tau 正在准备识别引擎，不需要运行任何命令。"}
-              {ready && (status?.managed ? "已由 Tau 托管。识别时自动复用，任务结束并空闲约 15 秒后自动释放显存。" : "检测到已手动启动的兼容服务，本次识别将直接使用它；Tau 不会结束手动启动的服务。")}
-              {!starting && !ready && !failed && "发起识别时由 Tau 自动启动、等待就绪并托管；无需手动运行 start-local-ocr.cmd。"}
+              {starting && ENGINE_STARTING_COPY}
+              {ready && (status?.managed ? ENGINE_READY_MANAGED_COPY : "检测到已手动启动的兼容服务，本次识别将直接使用它；Tau 不会结束手动启动的服务。")}
+              {!starting && !ready && !failed && ENGINE_MANUAL_PREWARM_COPY}
               {phase === "failed" && status?.message && !problem ? status.message : ""}
               {problem ? problem : ""}
             </p>
@@ -116,7 +130,7 @@ export default definePlugin({
       context.settings.register({
         id: "paddleocr-vl-local",
         title: "本机 PaddleOCR-VL 服务",
-        description: "查看由 Tau 按需托管的本机推理引擎状态，或手动启动、停止引擎。",
+        description: "查看由 Tau 按需托管的本机推理引擎状态，或手动启动预热、停止引擎。",
         component: Settings,
       });
       context.ocr.register({

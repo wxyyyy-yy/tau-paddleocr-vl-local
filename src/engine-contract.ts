@@ -3,7 +3,7 @@ export type EnginePhase = "stopped" | "starting" | "ready" | "failed";
 
 export interface EngineStatus {
   phase: EnginePhase;
-  /** true 表示由本插件通过 Tau 托管启动；false 表示采用已手动运行的兼容服务。 */
+  /** true 表示由本插件通过 Tau 托管启动；false 表示显式启用的手动诊断服务。 */
   managed: boolean;
   endpoint?: string;
   version?: string;
@@ -14,7 +14,11 @@ export interface EngineStatus {
 
 export interface EngineLease extends EngineStatus {
   leaseId: string;
+  /** 本次引擎启动的256位临时Bearer令牌；只在发放租约时返回，不进入状态、日志或持久化。 */
+  authToken?: string;
 }
+
+const AUTH_TOKEN = /^[a-f0-9]{64}$/;
 
 const LOOPBACK_ENDPOINT = /^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/;
 
@@ -47,5 +51,12 @@ export function parseEngineLease(value: unknown): EngineLease {
   const raw = value as Record<string, unknown>;
   if (typeof raw.leaseId !== "string" || !/^[a-f0-9-]{8,64}$/i.test(raw.leaseId)) throw new Error("Tau 返回的本机引擎租约无效。");
   if (status.phase !== "ready") throw new Error("本机引擎尚未就绪，Tau 却返回了识别租约。");
-  return { ...status, leaseId: raw.leaseId };
+  const lease: EngineLease = { ...status, leaseId: raw.leaseId };
+  if (raw.authToken !== undefined) {
+    if (typeof raw.authToken !== "string" || !AUTH_TOKEN.test(raw.authToken)) throw new Error("Tau 返回的本机引擎租约令牌无效。");
+    lease.authToken = raw.authToken;
+  } else if (status.managed) {
+    throw new Error("托管引擎租约缺少本次启动的访问令牌。");
+  }
+  return lease;
 }

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -42,6 +43,10 @@ MODEL_FILES = {
     "PaddleOCR-VL-1.8-GGUF-mmproj.gguf": ("7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567", 881770560),
 }
 LABEL = "PaddleOCR 3.8.0 · PaddleOCR-VL-1.8-0.9B (Baidu official BF16 GGUF) · llama.cpp b13712 Vulkan GPU"
+LAYOUT_BACKEND_ENV = "TAU_OCR_LAYOUT_BACKEND"
+LAYOUT_ONNX_DIR = MODEL_DIR / "paddlex" / "official_models" / "PP-DocLayoutV4_onnx"
+LAYOUT_ONNX_SHA256 = "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75"
+LAYOUT_ONNX_BYTES = 136832715
 
 
 class RequestError(Exception):
@@ -163,6 +168,7 @@ class PaddleVlEngine:
         self._log_fd: int | None = None
         self.log_path = ROOT / "logs" / "llama-server.log"
         self._pipeline: Any = None
+        self.layout_backend = "paddle"
         self.gpu_name = ""
         self.gpu_layers = ""
         self._lock = threading.Lock()
@@ -280,13 +286,44 @@ class PaddleVlEngine:
 
     def _load_pipeline(self) -> None:
         # Imports are lazy: pure HTTP/format tests do not pay model import cost.
+        backend = os.environ.get(LAYOUT_BACKEND_ENV, "paddle").strip().lower()
+        if backend not in ("paddle", "onnxruntime"):
+            raise EngineStartError(f"{LAYOUT_BACKEND_ENV} 只支持 paddle 或 onnxruntime。")
         from paddleocr import PaddleOCRVL
 
         started = time.perf_counter()
-        self._pipeline = PaddleOCRVL(
-            pipeline_version="v1.8", vl_rec_backend="llama-cpp-server", vl_rec_server_url=self.llama_url,
-            vl_rec_api_model_name=MODEL_ALIAS, vl_rec_max_concurrency=1, use_layout_deform=True, device="cpu",
-        )
+        if backend == "paddle":
+            self._pipeline = PaddleOCRVL(
+                pipeline_version="v1.8", vl_rec_backend="llama-cpp-server", vl_rec_server_url=self.llama_url,
+                vl_rec_api_model_name=MODEL_ALIAS, vl_rec_max_concurrency=1, use_layout_deform=True, device="cpu",
+            )
+        else:
+            # Scope the official pre-exported layout model to ONNX Runtime only.
+            # The recognition VLM stays on its verified Vulkan llama.cpp server.
+            model_path = LAYOUT_ONNX_DIR / "inference.onnx"
+            config_path = LAYOUT_ONNX_DIR / "inference.yml"
+            if not model_path.is_file() or not config_path.is_file():
+                raise EngineStartError("ONNX 版式后端缺少官方 inference.onnx 或 inference.yml。")
+            if model_path.stat().st_size != LAYOUT_ONNX_BYTES or _sha256(model_path) != LAYOUT_ONNX_SHA256:
+                raise EngineStartError("官方 PP-DocLayoutV4 ONNX 模型完整性校验失败，拒绝加载。")
+            try:
+                import onnxruntime as ort
+                from paddlex.inference import load_pipeline_config
+            except ImportError as error:
+                raise EngineStartError("启用 ONNX 版式后端需要安装 requirements.lock.txt 中固定的 onnxruntime。") from error
+            config = load_pipeline_config("PaddleOCR-VL-1.8")
+            layout = config["SubModules"]["LayoutDetection"]
+            layout["engine"] = "onnxruntime"
+            layout["model_dir"] = str(LAYOUT_ONNX_DIR)
+            layout["engine_config"] = {
+                "providers": ["CPUExecutionProvider"], "intra_op_num_threads": 4, "inter_op_num_threads": 1,
+            }
+            self._pipeline = PaddleOCRVL(
+                pipeline_version="v1.8", paddlex_config=config, engine_config={},
+                vl_rec_backend="llama-cpp-server", vl_rec_server_url=self.llama_url,
+                vl_rec_api_model_name=MODEL_ALIAS, vl_rec_max_concurrency=1, use_layout_deform=True, device="cpu",
+            )
+            self.layout_backend = f"onnxruntime {ort.__version__}"
         self._pipeline_ready_seconds = round(time.perf_counter() - started, 1)
 
     def recognize(self, png: bytes) -> dict[str, Any]:
@@ -312,7 +349,7 @@ class PaddleVlEngine:
         return {
             "engine": self.label, "accelerator": "Vulkan GPU (PaddleOCR-VL-1.8 recognition VLM)",
             "gpu": self.gpu_name, "gpu_layers": self.gpu_layers, "backend": "llama-cpp-server",
-            "layout_device": "cpu (PP-DocLayoutV4 / PaddlePaddle 3.3.1)",
+            "layout_device": ("cpu (PP-DocLayoutV4 / " + ("official ONNX · " + self.layout_backend if self.layout_backend != "paddle" else "PaddlePaddle 3.3.1") + ")"),
         }
 
     def close(self) -> None:
@@ -343,9 +380,10 @@ class PaddleVlEngine:
 class LocalOcrServer(HTTPServer):
     allow_reuse_address = True
 
-    def __init__(self, address: tuple[str, int], engine: Any) -> None:
+    def __init__(self, address: tuple[str, int], engine: Any, auth_token: str) -> None:
         super().__init__(address, LocalOcrHandler)
         self.engine = engine
+        self.auth_token = auth_token
 
 
 class LocalOcrHandler(BaseHTTPRequestHandler):
@@ -359,54 +397,99 @@ class LocalOcrHandler(BaseHTTPRequestHandler):
         sys.stderr.write("[paddleocr-vl-local] %s %s\n" % (time.strftime("%H:%M:%S"), fmt % args))
         sys.stderr.flush()
 
-    def _cors(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
-        self.send_header("Access-Control-Max-Age", "600")
+    def _authorized(self) -> bool:
+        # Authentication is checked before routing, content-type, length or body reads.
+        header = self.headers.get("Authorization")
+        if header is None:
+            return False
+        scheme, separator, provided = header.partition(" ")
+        if separator != " " or scheme.lower() != "bearer" or len(provided) != 64:
+            return False
+        return hmac.compare_digest(provided, self.server.auth_token)
 
-    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+    def _send_json(self, status: int, payload: dict[str, Any], extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self._cors()
+        self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    def _error(self, status: int, code: str, message: str) -> None:
-        self._send_json(status, {"ok": False, "error": {"code": code, "message": message}})
+    def _error(self, status: int, code: str, message: str, extra_headers: dict[str, str] | None = None) -> None:
+        self._send_json(status, {"ok": False, "error": {"code": code, "message": message}}, extra_headers)
+
+    def _reject_unauthenticated(self) -> None:
+        self.close_connection = True
+        self._error(401, "unauthorized", "需要本次启动的临时访问令牌。", {"WWW-Authenticate": 'Bearer realm="tau-ocr-local"'})
+
+    def _reject_method(self) -> None:
+        if not self._authorized():
+            self._reject_unauthenticated()
+            return
+        self.close_connection = True
+        self._error(405, "method_not_allowed", "只允许 GET /health 与 POST /ocr。", {"Allow": "GET, POST"})
 
     def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self.send_header("Content-Length", "0")
-        self._cors()
-        self.end_headers()
+        self._reject_method()
+
+    def do_HEAD(self) -> None:
+        self._reject_method()
+
+    def do_PUT(self) -> None:
+        self._reject_method()
+
+    def do_PATCH(self) -> None:
+        self._reject_method()
+
+    def do_DELETE(self) -> None:
+        self._reject_method()
+
+    def do_TRACE(self) -> None:
+        self._reject_method()
+
+    def do_CONNECT(self) -> None:
+        self._reject_method()
 
     def do_GET(self) -> None:
+        if not self._authorized():
+            self._reject_unauthenticated()
+            return
         if urlsplit(self.path).path == "/health":
-            payload: dict[str, Any] = {"ok": True, "service": SERVICE_NAME, "version": SERVICE_VERSION, "ready": True, "max_image_bytes": MAX_IMAGE_BYTES}
+            payload: dict[str, Any] = {"ok": True, "service": SERVICE_NAME, "version": SERVICE_VERSION, "ready": True, "max_image_bytes": MAX_IMAGE_BYTES, "auth": "bearer"}
             payload.update(self.server.engine.health())
             self._send_json(200, payload)
             return
         self._error(404, "not_found", "只提供 GET /health 与 POST /ocr。")
 
     def do_POST(self) -> None:
+        if not self._authorized():
+            self._reject_unauthenticated()
+            return
         if urlsplit(self.path).path != "/ocr":
+            self.close_connection = True
             self._error(404, "not_found", "只提供 GET /health 与 POST /ocr。")
             return
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type != "image/png":
+            self.close_connection = True
             self._error(415, "unsupported_media_type", "请以 image/png 原始请求体发送单页 PNG。")
             return
         raw_length = self.headers.get("Content-Length")
         if raw_length is None or not re.fullmatch(r"[0-9]+", raw_length.strip()):
+            self.close_connection = True
             self._error(411, "length_required", "缺少有效的 Content-Length。")
             return
         length = int(raw_length.strip())
         if length <= 0:
+            self.close_connection = True
             self._error(400, "empty_image", "请求体为空，请发送一页 PNG。")
             return
         if length > MAX_IMAGE_BYTES:
@@ -419,13 +502,15 @@ class LocalOcrHandler(BaseHTTPRequestHandler):
             self._error(400, "incomplete_image", "上传的 PNG 数据不完整。")
             return
         if not png.startswith(PNG_SIGNATURE):
+            self.close_connection = True
             self._error(400, "invalid_png", "请求体不是有效的 PNG 图片。")
             return
         started = time.perf_counter()
         try:
             result = self.server.engine.recognize(png)
         except Exception as error:
-            self.log_message("OCR failed: %s: %s", type(error).__name__, str(error)[:240].replace("\n", " "))
+            detail = str(error)[:240].replace("\n", " ").replace(self.server.auth_token, "[REDACTED]")
+            self.log_message("OCR failed: %s: %s", type(error).__name__, detail)
             self._error(500, "ocr_failed", "本机 PaddleOCR-VL 识别失败，请查看服务窗口的日志。")
             return
         payload = {"ok": True, "service": SERVICE_NAME, "version": SERVICE_VERSION}
@@ -442,6 +527,10 @@ def main() -> int:
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    auth_token = os.environ.get("TAU_OCR_AUTH_TOKEN", "")
+    if len(auth_token) != 64 or any(ch not in "0123456789abcdef" for ch in auth_token):
+        print("无法启动：缺少本次启动的临时访问令牌。请由 Tau 插件启动本机引擎。", file=sys.stderr, flush=True)
+        return 2
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -459,14 +548,14 @@ def main() -> int:
         engine.close()
         return 0
     try:
-        server = LocalOcrServer(("127.0.0.1", args.port), engine)
+        server = LocalOcrServer(("127.0.0.1", args.port), engine, auth_token)
     except OSError as error:
         engine.close()
         print("无法监听 127.0.0.1:%d：%s。端口可能已被占用，请关闭旧服务或使用 --port 换一个端口。" % (args.port, error), file=sys.stderr, flush=True)
         return 1
     print("引擎就绪：%s" % engine.label, flush=True)
     print("识别模型在 %s，层 %s；版式分析在 CPU。" % (engine.gpu_name, engine.gpu_layers), flush=True)
-    print("仅监听本机回环：http://127.0.0.1:%d/health" % args.port, flush=True)
+    print("仅监听本机回环：http://127.0.0.1:%d/health（Bearer 临时令牌保护）" % args.port, flush=True)
     print("按 Ctrl+C 停止服务。页面只在内存中处理，不写入磁盘。", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)

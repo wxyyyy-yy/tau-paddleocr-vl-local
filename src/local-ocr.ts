@@ -25,7 +25,11 @@ export class LocalOcrTimeoutError extends LocalOcrError {
 
 export interface LocalOcrConfig {
   serviceUrl: string;
+  /** 托管引擎的启动期临时令牌，仅随当前 OCR 调用发送。 */
+  authToken?: string;
 }
+
+export const AUTH_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 
 export interface LocalRecognizeOptions {
   signal: AbortSignal;
@@ -143,6 +147,7 @@ export async function recognizeLocalImages(
   options: LocalRecognizeOptions
 ): Promise<OCRResult[]> {
   const endpoint = buildOcrEndpoint(config.serviceUrl);
+  if (config.authToken !== undefined && !AUTH_TOKEN_PATTERN.test(config.authToken)) throw new LocalOcrError("本机 OCR 临时访问令牌无效，请重新发起识别。" );
   const budgetMs = options.budgetMs ?? LOCAL_OCR_BUDGET_MS;
   const { signal, fetchImpl } = options;
   const deadline = Date.now() + budgetMs;
@@ -155,7 +160,7 @@ export async function recognizeLocalImages(
     if (remainingBudget <= 0) throw totalTimeoutError(budgetMs, pageNumber, total);
     const pageBudgetMs = Math.max(1, Math.floor(remainingBudget / (total - index)));
     const pageDeadline = Date.now() + pageBudgetMs;
-    const http = await requestPage(images[index], endpoint, pageNumber, total, pageDeadline, pageBudgetMs, signal, fetchImpl);
+    const http = await requestPage(images[index], endpoint, pageNumber, total, pageDeadline, pageBudgetMs, signal, fetchImpl, config.authToken);
     results.push(parseResponse(http, pageNumber, total));
   }
   throwIfAborted(signal);
@@ -170,7 +175,8 @@ async function requestPage(
   pageDeadline: number,
   pageBudgetMs: number,
   signal: AbortSignal,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  authToken?: string
 ): Promise<HttpResult> {
   if (image.mimeType !== "image/png") {
     throw new LocalOcrError(`第 ${pageNumber} 页不是 PNG 图片，本机 OCR 提供方无法发送。`);
@@ -192,10 +198,12 @@ async function requestPage(
   }, Math.max(1, Math.ceil(remainingMs)));
   const requestSignal = AbortSignal.any([signal, timeoutController.signal]);
   try {
+    const headers: Record<string, string> = { "Content-Type": "image/png", Accept: "application/json", "Content-Length": String(copy.byteLength) };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const response = await fetchImpl(endpoint, {
       method: "POST",
       // Tau 的 context.fetch 通过 IPC 转发请求，显式长度可避免主机以 chunked 发送后被本机服务拒绝。
-      headers: { "Content-Type": "image/png", Accept: "application/json", "Content-Length": String(copy.byteLength) },
+      headers,
       body: copy.buffer,
       signal: requestSignal,
     });

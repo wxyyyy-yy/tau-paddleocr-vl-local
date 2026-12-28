@@ -26,6 +26,7 @@ einops==0.8.2
 encutils==1.0.0
 et_xmlfile==2.0.0
 filelock==4.7.0
+flatbuffers==26.12.11
 frozenlist==1.8.0
 fsspec==2026.9.0
 ftfy==6.3.1
@@ -52,6 +53,7 @@ multidict==7.3.0
 narwhals==2.31.0
 networkx==3.7
 numpy==2.3.5
+onnxruntime==1.32.0
 openai==3.76.1
 opencv-contrib-python==4.10.0.84
 openpyxl==3.1.5
